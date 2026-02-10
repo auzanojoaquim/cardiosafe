@@ -1,0 +1,197 @@
+version: '3.8'
+
+services:
+  # Banco de dados PostgreSQL
+  postgres:
+    image: postgres:15-alpine
+    container_name: cardiosafe-db
+    environment:
+      POSTGRES_DB: cardiosafe
+      POSTGRES_USER: cardiosafe_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-senha_forte}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - cardiosafe-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cardiosafe_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Cache Redis
+  redis:
+    image: redis:7-alpine
+    container_name: cardiosafe-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - cardiosafe-network
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Aplicação principal
+  backend:
+    build:
+      context: ../..
+      dockerfile: infraestrutura/docker/Dockerfile
+    container_name: cardiosafe-backend
+    environment:
+      # Banco de dados
+      URL_BASE_DADOS: postgresql://cardiosafe_user:${DB_PASSWORD:-senha_forte}@postgres:5432/cardiosafe
+      # Redis
+      URL_REDIS: redis://redis:6379/0
+      # Segurança
+      CHAVE_SECRETA: ${JWT_SECRET:-sua_chave_secreta_muito_longa_aqui}
+      # Configurações
+      AMBIENTE: ${ENVIRONMENT:-desenvolvimento}
+      DEBUG: ${DEBUG:-false}
+      # Email (exemplo)
+      HOST_SMTP: ${SMTP_HOST:-smtp.gmail.com}
+      USUARIO_SMTP: ${SMTP_USER:-seu_email@gmail.com}
+      SENHA_SMTP: ${SMTP_PASSWORD:-sua_senha}
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads_volume:/app/uploads
+      - modelos_ml_volume:/app/modelos_ml
+      - logs_volume:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - cardiosafe-network
+    restart: unless-stopped
+
+  # Frontend (se incluído)
+  frontend:
+    build:
+      context: ../../frontend-web
+      dockerfile: Dockerfile
+    container_name: cardiosafe-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      REACT_APP_API_URL: http://localhost:8000/api
+    depends_on:
+      - backend
+    networks:
+      - cardiosafe-network
+    restart: unless-stopped
+
+  # Nginx como reverse proxy
+  nginx:
+    image: nginx:alpine
+    container_name: cardiosafe-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./ssl:/etc/nginx/ssl
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - cardiosafe-network
+    restart: unless-stopped
+
+  # Monitoramento (Prometheus + Grafana)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: cardiosafe-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    networks:
+      - cardiosafe-network
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: cardiosafe-grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+    depends_on:
+      - prometheus
+    networks:
+      - cardiosafe-network
+    restart: unless-stopped
+
+  # Celery para tarefas assíncronas
+  celery:
+    build:
+      context: ../..
+      dockerfile: infraestrutura/docker/Dockerfile.celery
+    container_name: cardiosafe-celery
+    environment:
+      URL_BASE_DADOS: postgresql://cardiosafe_user:${DB_PASSWORD:-senha_forte}@postgres:5432/cardiosafe
+      URL_BROKER_CELERY: redis://redis:6379/1
+      URL_BACKEND_CELERY: redis://redis:6379/2
+    volumes:
+      - uploads_volume:/app/uploads
+      - modelos_ml_volume:/app/modelos_ml
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - cardiosafe-network
+    command: celery -A aplicacao.tarefas.celery_app worker --loglevel=info
+    restart: unless-stopped
+
+  # Flower para monitoramento do Celery
+  flower:
+    build:
+      context: ../..
+      dockerfile: infraestrutura/docker/Dockerfile.celery
+    container_name: cardiosafe-flower
+    ports:
+      - "5555:5555"
+    environment:
+      URL_BROKER_CELERY: redis://redis:6379/1
+    depends_on:
+      - celery
+      - redis
+    networks:
+      - cardiosafe-network
+    command: celery -A aplicacao.tarefas.celery_app flower --port=5555
+    restart: unless-stopped
+
+networks:
+  cardiosafe-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  uploads_volume:
+  modelos_ml_volume:
+  logs_volume:
+  prometheus_data:
+  grafana_data:

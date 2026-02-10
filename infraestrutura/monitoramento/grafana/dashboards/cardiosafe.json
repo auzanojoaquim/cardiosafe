@@ -1,0 +1,37 @@
+{
+  "dashboard": {
+    "title": "CardioSafe - Monitoramento",
+    "panels": [
+      {
+        "title": "Requisições por Segundo",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(http_requests_total[5m])",
+            "legendFormat": "{{endpoint}}"
+          }
+        ]
+      },
+      {
+        "title": "Tempo de Resposta",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))",
+            "legendFormat": "95º percentil"
+          }
+        ]
+      },
+      {
+        "title": "Status de Saúde dos Serviços",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "up",
+            "legendFormat": "{{job}}"
+          }
+        ]
+      }
+    ]
+  }
+}
